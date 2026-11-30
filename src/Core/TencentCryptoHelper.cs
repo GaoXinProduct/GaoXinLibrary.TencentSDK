@@ -11,6 +11,8 @@ namespace GaoXinLibrary.TencentSDK.Core;
 /// </summary>
 public abstract class TencentCryptoHelper
 {
+    private const string Base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
     private readonly string _token;
     private readonly byte[] _aesKey;
     private readonly string _receiverId;
@@ -36,8 +38,39 @@ public abstract class TencentCryptoHelper
 
         _token = token;
         _receiverId = receiverId;
-        // EncodingAESKey 是 Base64 编码后去掉末尾 '=' 的 43 位字符串，还原为 32 字节密钥
-        _aesKey = Convert.FromBase64String(encodingAesKey + "=");
+        _aesKey = DecodeEncodingAesKey(encodingAesKey);
+    }
+
+    /// <summary>
+    /// 解码微信/企业微信 43 位 EncodingAESKey 为 32 字节 AES 密钥。
+    /// <para>
+    /// 微信平台生成的 43 位 EncodingAESKey 为随机字母数字串，末尾拼接 <c>'='</c> 后，
+    /// 第 43 个字符对应的 6-bit Base64 值中未使用的最低 2 位约有 75% 概率不为 0。
+    /// .NET 11 起 Base64 解码按 RFC 4648 严格校验非零填充位并抛出 <see cref="FormatException"/>，
+    /// 而微信服务端与 .NET 10 及更早版本均丢弃这 2 位冗余 bit。
+    /// 此处先将第 43 个字符的 Base64 索引低 2 位清零再执行标准 Base64 解码，确保跨版本与服务端密钥逐字节一致。
+    /// </para>
+    /// </summary>
+    internal static byte[] DecodeEncodingAesKey(string encodingAesKey)
+    {
+        var trimmed = encodingAesKey.AsSpan().Trim();
+        if (trimmed.Length != 43)
+            throw new FormatException($"EncodingAESKey 长度必须为 43 位字符（当前为 {trimmed.Length} 位）。");
+
+        var lastCharIndex = Base64Alphabet.AsSpan().IndexOf(trimmed[42]);
+        if (lastCharIndex < 0)
+            throw new FormatException("EncodingAESKey 包含无效的 Base64 字符。");
+
+        Span<char> normalized = stackalloc char[44];
+        trimmed[..42].CopyTo(normalized);
+        normalized[42] = Base64Alphabet[lastCharIndex & ~3];
+        normalized[43] = '=';
+
+        var aesKey = new byte[32];
+        if (!Convert.TryFromBase64Chars(normalized, aesKey, out var bytesWritten) || bytesWritten != 32)
+            throw new FormatException("EncodingAESKey 不是有效的 43 位 Base64 编码密钥。");
+
+        return aesKey;
     }
 
     /// <summary>
